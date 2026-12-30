@@ -1,0 +1,38 @@
+name: Publish verified APK
+on:
+  push:
+    branches: [main]
+    paths: [word-forest.apk]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tool="$ANDROID_HOME/build-tools/35.0.0"
+          "$tool/apksigner" verify --print-certs word-forest.apk | grep -Fx 'Signer #1 certificate SHA-256 digest: 286745175dbdb386887b0cadfff384168da0282b0b823081ebd4572345c4b790'
+          "$tool/aapt" dump badging word-forest.apk > badging
+          python3 - <<'PY'
+          import re,hashlib,json,pathlib
+          code,name=re.match(r"package: name='kr.wordforest' versionCode='(\d+)' versionName='([0-9.]+)'",open('badging').read()).groups()
+          apk=pathlib.Path('word-forest.apk').read_bytes()
+          json.dump(dict(code=int(code),name=name,size=len(apk),sha256=hashlib.sha256(apk).hexdigest()),open('latest.json','w'))
+          PY
+          code=$(jq -er .code latest.json)
+          name=$(jq -er .name latest.json)
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          [[ "$previous" =~ ^v[0-9]+$ ]]
+          ((code > ${previous#v}))
+          gh release create "v$code" word-forest.apk latest.json --draft --target "$GITHUB_SHA" --title "낱말숲 $name" --notes "Android · 낱말숲 $name"
+          gh release edit "v$code" --draft=false --latest
